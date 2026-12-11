@@ -1,0 +1,30 @@
+name: Verify PR 6261 Docker builds
+on:
+  push:
+    branches: [verify/pr-6261-docker-dec11]
+    paths: ['.github/workflows/verify-pr-6261-docker.yml']
+permissions: {}
+jobs:
+  exact-head:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Fetch public source for both build contexts
+        run: |
+          git init -q source
+          git -C source remote add origin https://github.com/mangeshraut712/firecrawl.git
+          git -C source sparse-checkout init --cone
+          git -C source sparse-checkout set apps/api apps/playwright-service-ts
+          git -C source fetch --depth 1 --filter=blob:none origin 59a574bbee964eeb13bb77c9d192480c09ecadc9
+          git -C source checkout --quiet --detach FETCH_HEAD
+          test "$(git -C source rev-parse HEAD)" = 59a574bbee964eeb13bb77c9d192480c09ecadc9
+          git -C source rev-parse HEAD
+      - name: Build the API base stage and verify its offline Corepack cache
+        run: |
+          docker build --platform linux/amd64 --no-cache --progress=plain --target base -t local/firecrawl-api-base:verify source/apps/api
+          docker run --rm --network none --env COREPACK_ENABLE_NETWORK=0 --entrypoint sh local/firecrawl-api-base:verify -ec 'test -z "${NODE_USE_ENV_PROXY+x}"; node --version; corepack --version; pnpm --version | grep -Fx 11.4.0'
+      - name: Build the complete Playwright image and verify its artifacts offline
+        if: ${{ !cancelled() }}
+        run: |
+          docker build --platform linux/amd64 --no-cache --progress=plain --build-arg PORT=3000 -t local/firecrawl-playwright:verify source/apps/playwright-service-ts
+          docker run --rm --network none --entrypoint node local/firecrawl-playwright:verify -e "const fs = require('node:fs'); const assert = require('node:assert/strict'); assert.equal(process.env.NODE_USE_ENV_PROXY, undefined); assert(fs.statSync('dist/api.js').size > 0); const path = require('playwright').chromium.executablePath(); fs.accessSync(path, fs.constants.X_OK); console.log(process.version, 'compiled dist/api.js and Chromium executable present');"
